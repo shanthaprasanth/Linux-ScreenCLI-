@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Mock id — allows simulating root via MOCK_UID without sudo.
+if [[ "${1:-}" == "-u" && -n "${MOCK_UID:-}" ]]; then
+    printf '%s\n' "$MOCK_UID"
+    exit 0
+fi
+exec /usr/bin/id "$@"

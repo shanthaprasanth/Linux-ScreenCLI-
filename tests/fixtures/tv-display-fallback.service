@@ -1,0 +1,10 @@
+[Unit]
+Description=Restore laptop display when Sony TV disconnects
+
+[Service]
+ExecStart=%h/.local/bin/tv-display-fallback
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

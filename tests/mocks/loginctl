@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Mock loginctl — deterministic session metadata for status tests.
+case "${1:-}" in
+    list-sessions) printf '1 1000 shan seat0 tty1\n' ;;
+    show-session)
+        printf 'Service=%s\n' "${MOCK_LOGIN_SERVICE:-greetd}"
+        printf 'Type=%s\n' "${MOCK_SESSION_TYPE:-wayland}"
+        printf 'Desktop=%s\n' "${MOCK_SESSION_DESKTOP:-Hyprland}"
+        printf 'Class=%s\n' "${MOCK_SESSION_CLASS:-user}"
+        ;;
+esac
+exit 0

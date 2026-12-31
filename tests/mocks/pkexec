@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Mock pkexec: NEVER allow privilege escalation in tests; record and fail loudly.
+printf '%s\n' "$*" >> "${MOCK_STATE:-/tmp}/pkexec_called.log"
+exit 97

@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Mock hyprctl for ScreenCLI tests (isolated state in $MOCK_STATE/hypr.json)."""
+import json
+import os
+import re
+import sys
+
+STATE_DIR = os.environ.get("MOCK_STATE")
+if not STATE_DIR:
+    sys.stderr.write("MOCK_STATE not set\n")
+    sys.exit(99)
+
+HYPR_JSON = os.path.join(STATE_DIR, "hypr.json")
+
+
+def load_state():
+    with open(HYPR_JSON, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_state(st):
+    tmp = HYPR_JSON + ".tmp.%d" % os.getpid()
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=2)
+    os.replace(tmp, HYPR_JSON)
+
+
+def active_list(st):
+    return [
+        {k: m[k] for k in m if k != "connected"}
+        for m in st["monitors"]
+        if m.get("connected", True) and not m.get("disabled", False)
+    ]
+
+
+def all_list(st):
+    return [{k: m[k] for k in m if k != "connected"} for m in st["monitors"] if m.get("connected", True)]
+
+
+def fail_outputs(st):
+    return st.get("fail_outputs", [])
+
+
+def apply_rule(st, name, enabled, mode="preferred", pos="auto", scale="1"):
+    if name in fail_outputs(st):
+        return  # Simulate Hyprland returning ok but rule never applying
+    target = None
+    for m in st["monitors"]:
+        if m["name"] == name:
+            target = m
+            break
+    if target is None:
+        # Unknown connector: Hyprland returns ok, nothing changes
+        return
+    if not target.get("connected", True):
+        # Cannot enable a physically disconnected cable
+        return
+    target["disabled"] = not enabled
+    if not enabled and name == "eDP-1":
+        for om in st["monitors"]:
+            if om["name"] == os.environ.get("MOCK_TV_NAME", "HDMI-A-1"):
+                if os.path.exists(os.path.join(STATE_DIR, "unplug_tv_on_laptop_off")):
+                    om["connected"] = False
+                    om["disabled"] = False
+                elif os.path.exists(os.path.join(STATE_DIR, "disable_tv_on_laptop_off")):
+                    om["disabled"] = True
+    if enabled:
+        if mode != "preferred":
+            m_mode = re.match(r"^(\d+)x(\d+)(?:@([0-9.]+))?", mode)
+            if m_mode:
+                target["width"] = int(m_mode.group(1))
+                target["height"] = int(m_mode.group(2))
+                if m_mode.group(3):
+                    target["refresh"] = float(m_mode.group(3))
+        else:
+            target["width"] = 1920 if name.startswith("HDMI") or name.startswith("DP") else 1920
+            target["height"] = 1080
+        if scale != "auto":
+            try:
+                target["scale"] = float(scale)
+            except ValueError:
+                pass
+        if pos != "auto" and re.match(r"^-?\d+x-?\d+$", pos):
+            xs, ys = pos.split("x")
+            target["x"], target["y"] = int(xs), int(ys)
+        elif pos == "auto":
+            # Emulate Hyprland auto-layout: place at first free horizontal spot to the right of
+            # other active monitors (at their logical width), or 0x0 if none are active.
+            others = [
+                m for m in st["monitors"]
+                if m["name"] != name and m.get("connected", True) and not m.get("disabled", False)
+            ]
+            if others:
+                right = max(
+                    int(m.get("x", 0) + m.get("width", 1920) / (m.get("scale") or 1))
+                    for m in others
+                )
+                target["x"], target["y"] = right, 0
+            else:
+                target["x"], target["y"] = 0, 0
+
+
+def tick_pending(st):
+    # Process async pending monitor rules (1 step per active monitor query)
+    pend = st.get("pending", [])
+    remaining = []
+    changed = False
+    for item in pend:
+        item["ticks"] -= 1
+        if item["ticks"] <= 0:
+            apply_rule(st, item["name"], item["enabled"], item["mode"], item["pos"], item["scale"])
+            changed = True
+        else:
+            remaining.append(item)
+    if pend:
+        st["pending"] = remaining
+        save_state(st)
+
+
+def apply_token_to_physical_conn(st, token, tv_name):
+    changed = False
+    for m in st["monitors"]:
+        if m["name"] == tv_name:
+            if token == "present" and not m.get("connected", True):
+                m["connected"] = True
+                changed = True
+            elif token == "absent" and m.get("connected", True):
+                m["connected"] = False
+                # Physically unplugging implies compositor sees it gone; keep disabled False underneath
+                m["disabled"] = False
+                changed = True
+        if m["name"] == "eDP-1":
+            if token == "laptop_unplug" and m.get("connected", True):
+                m["connected"] = False
+                changed = True
+            elif token == "laptop_plug" and not m.get("connected", True):
+                m["connected"] = True
+                changed = True
+    return changed
+
+
+def main():
+    args = sys.argv[1:]
+    tv_name = os.environ.get("MOCK_TV_NAME", "HDMI-A-1")
+
+    # Log invocation (excluding noisy `monitors` spam? log all to hyprctl_calls.log)
+    with open(os.path.join(STATE_DIR, "hyprctl_calls.log"), "a", encoding="utf-8") as f:
+        f.write(" ".join(args) + "\n")
+
+    # Global compositor failure flag
+    if os.path.exists(os.path.join(STATE_DIR, "hypr_down")):
+        sys.stderr.write("HYPRLAND_INSTANCE_SIGNATURE not set! (is hyprland running?)\n")
+        return 1
+
+    # Instance signature check (for stale-env recovery tests)
+    req_file = os.path.join(STATE_DIR, "required_his")
+    if os.path.exists(req_file):
+        req = open(req_file, encoding="utf-8").read().strip()
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "") != req:
+            sys.stderr.write("HYPRLAND_INSTANCE_SIGNATURE was not set! (Is Hyprland running?) (3)\n")
+            return 1
+
+    if not args:
+        return 1
+
+    cmd = args[0]
+
+    if cmd == "monitors":
+        all_flag = "all" in args[1:]
+        json_flag = "-j" in args[1:]
+        st = load_state()
+
+        if all_flag:
+            # Advance poll script and counter ONLY on `monitors all -j` (daemon's physical poll)
+            script_path = os.path.join(STATE_DIR, "poll_script")
+            if os.path.exists(script_path):
+                tokens = [ln.strip() for ln in open(script_path, encoding="utf-8") if ln.strip()]
+                if tokens:
+                    idx_file = os.path.join(STATE_DIR, "script_idx")
+                    idx = int(open(idx_file).read().strip() or "0") if os.path.exists(idx_file) else 0
+                    tok = tokens[min(idx, len(tokens) - 1)]
+                    with open(idx_file, "w", encoding="utf-8") as f:
+                        f.write(str(idx + 1))
+                    cnt_file = os.path.join(STATE_DIR, "all_polls")
+                    cnt = int(open(cnt_file).read().strip() or "0") if os.path.exists(cnt_file) else 0
+                    with open(cnt_file, "w", encoding="utf-8") as f:
+                        f.write(str(cnt + 1))
+                    if tok == "hypr_fail":
+                        sys.stderr.write("mock hyprctl compositor unreachable\n")
+                        return 1
+                    apply_token_to_physical_conn(st, tok, tv_name)
+                    save_state(st)
+        else:
+            tick_pending(st)
+            st = load_state()
+
+        lst = all_list(st) if all_flag else active_list(st)
+        if json_flag:
+            print(json.dumps(lst))
+        else:
+            for m in lst:
+                print("Monitor %s (ID 0):" % m["name"])
+                print("\t%d x %d @ 60.0Hz" % (m["width"], m["height"]))
+                print("\tscale: %.2f" % m.get("scale", 1.0))
+        return 0
+
+    if cmd == "eval":
+        expr = args[1] if len(args) > 1 else ""
+        with open(os.path.join(STATE_DIR, "hyprctl_eval.log"), "a", encoding="utf-8") as f:
+            f.write(expr + "\n")
+
+        mode_file = os.path.join(STATE_DIR, "eval_mode")
+        emode = open(mode_file, encoding="utf-8").read().strip() if os.path.exists(mode_file) else "lua"
+
+        if emode == "eval_error":
+            print("error: mock lua error")
+            return 7
+        if emode == "keyword_only":
+            print("unknown request")
+            return 1
+        if emode == "non_lua":
+            print("unknown request")
+            return 0
+
+        if "type(hl" in expr and "hl.monitor" in expr:
+            print("ok")
+            return 0
+
+        # Parse hl.monitor({ output = "...", ... })
+        mo = re.search(r'output\s*=\s*"([^"]+)"', expr)
+        if not mo:
+            print("error: invalid expression")
+            return 7
+        name = mo.group(1)
+        st = load_state()
+        enabled = True
+        mode, pos, scale = "preferred", "auto", "1"
+        if re.search(r"disabled\s*=\s*true", expr):
+            enabled = False
+        else:
+            mm = re.search(r'mode\s*=\s*"([^"]+)"', expr)
+            mp = re.search(r'position\s*=\s*"([^"]+)"', expr)
+            ms = re.search(r'scale\s*=\s*("auto"|[0-9.]+)', expr)
+            if mm:
+                mode = mm.group(1)
+            if mp:
+                pos = mp.group(1)
+            if ms:
+                scale = ms.group(1).strip('"')
+
+        delay_file = os.path.join(STATE_DIR, "async_polls")
+        ticks = int(open(delay_file).read().strip()) if os.path.exists(delay_file) else 0
+        if ticks > 0:
+            st.setdefault("pending", []).append({
+                "name": name, "enabled": enabled, "mode": mode, "pos": pos, "scale": scale, "ticks": ticks,
+            })
+            save_state(st)
+        else:
+            apply_rule(st, name, enabled, mode, pos, scale)
+            save_state(st)
+        print("ok")
+        return 0
+
+    if cmd == "keyword":
+        # Mimic Hyprland Lua builds where `hyprctl keyword` prints `unknown request` with rc=0.
+        sub = args[1] if len(args) > 1 else ""
+        spec = args[2] if len(args) > 2 else ""
+        with open(os.path.join(STATE_DIR, "hyprctl_keyword.log"), "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (sub, spec))
+
+        mode_file = os.path.join(STATE_DIR, "eval_mode")
+        emode = open(mode_file, encoding="utf-8").read().strip() if os.path.exists(mode_file) else "lua"
+        if emode not in ("keyword_only", "non_lua"):
+            print("unknown request")
+            return 0
+
+        if sub == "monitor":
+            parts = spec.split(",")
+            name = parts[0]
+            st = load_state()
+            if len(parts) >= 2 and parts[1] == "disable":
+                apply_rule(st, name, False)
+            elif len(parts) >= 4:
+                apply_rule(st, name, True, parts[1], parts[2], parts[3])
+            save_state(st)
+        print("ok")
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

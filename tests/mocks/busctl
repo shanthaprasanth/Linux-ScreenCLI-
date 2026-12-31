@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Mock busctl supporting org.freedesktop.DBus.NameHasOwner and Mutter DisplayConfig."""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _mock_common as C  # noqa: E402
+from mutter_wire import build_state, apply_lmons  # noqa: E402
+
+BUSCTL_SIG = "ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv}"
+
+
+def parse_busctl_flat(args):
+    """Parse flattened busctl call arguments for uua(iiduba(ssa{sv}))a{sv}."""
+    pos = [0]
+
+    def take_scalar():
+        v = args[pos[0]]
+        pos[0] += 1
+        return v
+
+    def take_array(elem_reader):
+        n = int(take_scalar())
+        return [elem_reader() for _ in range(n)]
+
+    def take_mon():
+        conn = take_scalar()
+        mid = take_scalar()
+        props = take_array(lambda: (take_scalar(), take_scalar()))
+        return (conn, mid, props)
+
+    def take_lm():
+        x = int(take_scalar())
+        y = int(take_scalar())
+        sc = float(take_scalar())
+        tr = int(take_scalar())
+        pr = take_scalar() in ("true", "1")
+        mons = take_array(take_mon)
+        return (x, y, sc, tr, pr, mons, {})
+
+    serial = int(take_scalar())
+    method = int(take_scalar())
+    lmons = take_array(take_lm)
+    _props = take_array(lambda: (take_scalar(), take_scalar()))
+    return serial, method, lmons, _props
+
+
+def main():
+    C.log_call("busctl", sys.argv[1:])
+    args = sys.argv[1:]
+    raw_json = "--json=short" in args
+    args = [a for a in args if a in ("--user", "--system", "--json=short", "--no-pager")]
+    clean = [a for a in sys.argv[1:] if a not in ("--user", "--system", "--json=short", "--no-pager")]
+
+    if "NameHasOwner" in clean:
+        owner = not os.path.exists(os.path.join(os.environ["MOCK_STATE"], "gnome_no_owner"))
+        if raw_json:
+            print(json.dumps({"type": "b", "data": owner}))
+        else:
+            print("b %s" % ("true" if owner else "false"))
+        return 0 if owner else 1
+
+    if C.is_down("gnome") or C.is_down("mutter"):
+        sys.stderr.write("Call failed: org.gnome.Mutter.DisplayConfig unreachable\n")
+        return 1
+
+    if not clean or clean[-1] == "GetCurrentState" or "GetCurrentState" in clean:
+        st = C.load_state()
+        if st.get("mutter_get_fail"):
+            return 1
+        serial, mons, lmons, props = build_state(st)
+        if raw_json:
+            print(json.dumps({"type": BUSCTL_SIG, "data": [serial, mons, lmons, props]}))
+        else:
+            print(json.dumps({"type": BUSCTL_SIG, "data": [serial, mons, lmons, props]}))
+        return 0
+
+    if "ApplyMonitorsConfig" in clean:
+        idx = clean.index("ApplyMonitorsConfig")
+        rest = clean[idx + 1:]
+        st = C.load_state()
+        try:
+            if rest and rest[0] == "uua(iiduba(ssa{sv}))a{sv}":
+                _serial, _method, lmons, _props = parse_busctl_flat(rest[1:])
+            elif rest and rest[0].startswith("{"):
+                j = json.loads(rest[0])
+                d = j.get("data", j)
+                _serial, _method, lmons, _props = d[0], d[1], d[2], d[3]
+            else:
+                sys.stderr.write("busctl: unsupported ApplyMonitorsConfig signature\n")
+                return 1
+        except Exception as exc:
+            sys.stderr.write("busctl parse error: %s\n" % exc)
+            return 1
+        ok = apply_lmons(st, lmons)
+        if ok:
+            st["_mutter_serial"] = int(st.get("_mutter_serial", 100)) + 1
+            C.save_state(st)
+            return 0
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

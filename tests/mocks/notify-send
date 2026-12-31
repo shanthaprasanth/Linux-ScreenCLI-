@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Mock notify-send — appends "title | body" style log to $MOCK_STATE/notifications.log
+state="${MOCK_STATE:?MOCK_STATE required}"
+printf '%s\n' "$*" >> "$state/notifications.log"
+if [[ -f "$state/notify_fail" ]]; then
+    exit 1
+fi
+exit 0

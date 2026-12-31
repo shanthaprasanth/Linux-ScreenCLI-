@@ -1,0 +1,15 @@
+# Build output
+/dist/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# Editor files
+.vscode/
+.idea/

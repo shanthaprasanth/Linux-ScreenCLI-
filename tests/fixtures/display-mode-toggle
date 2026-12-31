@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+monitors=$(hyprctl monitors -j)
+
+if ! jq -e 'any(.[]; .name == "HDMI-A-1")' <<< "$monitors" >/dev/null; then
+notify-send "Display Mode" "Sony TV is not connected or active."
+exit 1
+fi
+
+if jq -e 'any(.[]; .name == "eDP-1")' <<< "$monitors" >/dev/null; then
+hyprctl eval 'hl.monitor({ output = "eDP-1", disabled = true })'
+notify-send "TV Mode" "Sony TV only."
+else
+hyprctl eval 'hl.monitor({ output = "eDP-1", disabled = false, mode = "preferred", position = "auto", scale = 1.5 })'
+notify-send "Dual Mode" "Both displays ON."
+fi

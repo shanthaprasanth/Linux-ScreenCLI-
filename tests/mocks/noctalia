@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Mock Noctalia CLI (`noctalia config validate`, `noctalia msg ...`)."""
+import glob
+import json
+import os
+import sys
+import tomllib
+
+STATE = os.environ["MOCK_STATE"]
+CFG_DIR = os.path.join(os.environ["XDG_CONFIG_HOME"], "noctalia")
+SET_FILE = os.path.join(os.environ["XDG_STATE_HOME"], "noctalia", "settings.toml")
+
+
+def deep_merge(a, b):
+    out = dict(a)
+    for k, v in b.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load_merged():
+    merged = {}
+    for p in sorted(glob.glob(os.path.join(CFG_DIR, "*.toml"))):
+        with open(p, "rb") as f:
+            merged = deep_merge(merged, tomllib.load(f))
+    if os.path.exists(SET_FILE):
+        with open(SET_FILE, "rb") as f:
+            merged = deep_merge(merged, tomllib.load(f))
+    return merged
+
+
+def main():
+    args = sys.argv[1:]
+    if not args:
+        return 1
+
+    if args[0] == "config" and len(args) >= 2 and args[1] == "validate":
+        try:
+            if len(args) >= 3:
+                with open(args[2], "rb") as f:
+                    tomllib.load(f)
+            else:
+                m = load_merged()
+                bar = m.get("bar", {}).get("default", {})
+                if "start" in bar and not isinstance(bar["start"], list):
+                    raise ValueError("bar.default.start must be a list")
+                if os.path.exists(os.path.join(STATE, "noc_fail_on_action")):
+                    act = m.get("widget", {}).get("display_mode", {}).get("actions", {}).get("left", "")
+                    if "screencli" in str(act) or "display-switch" in str(act):
+                        sys.stderr.write("error: custom_button action rejected by mock validator\n")
+                        return 1
+                if os.path.exists(os.path.join(STATE, "noc_validate_fail")):
+                    sys.stderr.write("error: forced validation failure\n")
+                    return 1
+        except Exception as e:
+            sys.stderr.write("TOML/config validation error: %s\n" % e)
+            return 1
+        print("✓ Config is valid")
+        return 0
+
+    if args[0] == "msg":
+        sub = args[1] if len(args) > 1 else ""
+        with open(os.path.join(STATE, "noctalia_msg.log"), "a", encoding="utf-8") as f:
+            f.write(" ".join(args) + "\n")
+        if sub == "config-reload":
+            print("ok")
+            return 0
+        if sub == "config-get" and len(args) > 2:
+            m = load_merged()
+            cur = m
+            for part in args[2].split("."):
+                if not isinstance(cur, dict) or part not in cur:
+                    return 1
+                cur = cur[part]
+            if isinstance(cur, str):
+                print(cur)
+            else:
+                print(json.dumps(cur))
+            return 0
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

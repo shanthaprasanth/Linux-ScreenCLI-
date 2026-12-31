@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Mock systemd-analyze — record invocation, succeed (avoid host systemd parsing sandbox paths).
+[[ -n "${MOCK_STATE:-}" ]] && printf '%s\n' "$*" >> "$MOCK_STATE/systemd-analyze.log"
+exit 0

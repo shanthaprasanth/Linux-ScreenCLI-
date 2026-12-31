@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Mock xrandr (--query and batched --output ... options)."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _mock_common as C  # noqa: E402
+
+
+def emit_query(st):
+    if C.is_down("x11") or C.is_down("xrandr"):
+        sys.stderr.write("Can't open display :0\n")
+        return 1
+    enabled_mons = [m for m in st["monitors"] if m.get("connected") and m.get("enabled")]
+    tot_w = sum(int(m.get("width") or 0) for m in enabled_mons) or 1024
+    tot_h = max([int(m.get("height") or 0) for m in enabled_mons] + [768])
+    print("Screen 0: minimum 320 x 200, current %d x %d, maximum 16384 x 16384" % (tot_w, tot_h))
+    for idx, m in enumerate(st["monitors"]):
+        name = m["name"]
+        conn = bool(m.get("connected", True))
+        en = bool(m.get("enabled", True)) and conn
+        prim = " primary" if m.get("primary") else ""
+        if not conn:
+            print("%s disconnected (normal left inverted right x axis y axis)" % name)
+        elif en:
+            print("%s connected%s %dx%d%+d%+d (normal left inverted right x axis y axis) 597mm x 336mm" % (
+                name, prim, int(m.get("width") or 1920), int(m.get("height") or 1080), int(m.get("x", 0)), int(m.get("y", 0))))
+        else:
+            print("%s connected (normal left inverted right x axis y axis)" % name)
+        for md in C.modes_for(m):
+            marks = ""
+            if en and md["width"] == int(m.get("width") or 0) and md["height"] == int(m.get("height") or 0) and abs(md["refresh"] - float(m.get("refresh") or 60.0)) < 0.5:
+                marks += "*"
+            if md.get("preferred"):
+                marks += "+"
+            rates = ["%.2f%s" % (md["refresh"], marks)]
+            if md.get("preferred"):
+                rates.append("%.2f" % (md["refresh"] - 0.06))
+            print("   %dx%d     %s" % (md["width"], md["height"], "  ".join(rates)))
+    return 0
+
+
+def main():
+    C.log_call("xrandr", sys.argv[1:])
+    argv = sys.argv[1:]
+    if not argv or argv == ["--query"] or argv == ["-q"]:
+        return emit_query(C.load_state())
+
+    st = C.load_state()
+    if C.is_down("x11") or C.is_down("xrandr") or st.get("apply_fail"):
+        sys.stderr.write("xrandr: Configure crtc failed\n")
+        return 1
+
+    i = 0
+    any_off = False
+    any_on = False
+    touched = set()
+    while i < len(argv):
+        tok = argv[i]
+        if tok != "--output" or i + 1 >= len(argv):
+            sys.stderr.write("xrandr: unrecognized option '%s'\n" % tok)
+            return 2
+        name = argv[i + 1]
+        m = C.find_mon(st, name)
+        if m is None:
+            sys.stderr.write("xrandr: cannot find output \"%s\"\n" % name)
+            return 3
+        touched.add(name)
+        i += 2
+        off = False
+        on_req = False
+        new_mode = None
+        new_pos = None
+        new_rate = None
+        new_scale = None
+        while i < len(argv) and argv[i] != "--output":
+            a = argv[i]
+            if a == "--off":
+                off = True
+                i += 1
+            elif a in ("--auto", "--preferred", "--primary"):
+                on_req = True
+                if a == "--primary":
+                    m["primary"] = True
+                i += 1
+            elif a in ("--mode", "-m", "--pos", "--rate", "--scale", "--rotate") and i + 1 < len(argv):
+                val = argv[i + 1]
+                if a in ("--mode", "-m"):
+                    new_mode = val
+                    on_req = True
+                elif a == "--pos":
+                    new_pos = val
+                    on_req = True
+                elif a == "--rate":
+                    new_rate = val
+                    on_req = True
+                elif a == "--scale":
+                    new_scale = val
+                i += 2
+            else:
+                i += 1
+
+        if off and not on_req:
+            m["enabled"] = False
+            any_off = True
+        else:
+            if not m.get("enabled"):
+                C.apply_enable_to_mon(st, m)
+            if new_mode and new_mode != "preferred" and "x" in new_mode:
+                wh = new_mode.split("@")[0]
+                w, h = wh.split("x")[:2]
+                m["width"], m["height"] = int(w), int(h)
+                m["refresh"] = float(new_mode.split("@")[1].rstrip("Hz")) if "@" in new_mode else float(m.get("refresh") or 60.0)
+            if new_rate:
+                m["refresh"] = float(new_rate)
+            if new_pos:
+                px, py = new_pos.split("x")
+                m["x"], m["y"] = int(px), int(py)
+            if new_scale:
+                sx = new_scale.split("x")[0]
+                m["scale"] = float(sx)
+            any_on = True
+
+    # Mid-apply hot-unplug injection
+    for name in st.get("disconnect_during_apply", []):
+        dm = C.find_mon(st, name)
+        if dm is not None:
+            dm["connected"] = False
+            dm["enabled"] = False
+
+    C.save_state(st)
+    if st.get("fail_xrandr_rc") and (any_off or any_on):
+        sys.stderr.write("xrandr: failed to apply configuration\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

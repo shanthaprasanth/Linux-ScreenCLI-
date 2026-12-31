@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -u
+
+fallback_done=0
+missing_count=0
+
+while true; do
+    if ! monitors="$(hyprctl monitors 2>/dev/null)"; then
+        sleep 2
+        continue
+    fi
+
+    if grep -q '^Monitor HDMI-A-1 ' <<< "$monitors"; then
+        missing_count=0
+        fallback_done=0
+    else
+        missing_count=$((missing_count + 1))
+        if (( missing_count >= 3 && fallback_done == 0 )); then
+            if hyprctl eval 'hl.monitor({ output = "eDP-1", disabled = false, mode = "preferred", position = "auto", scale = 1.5 })' >/dev/null 2>&1; then
+                notify-send "Display fallback" "Sony TV disconnected. Laptop screen restored."
+                fallback_done=1
+            fi
+        fi
+    fi
+
+    sleep 2
+done

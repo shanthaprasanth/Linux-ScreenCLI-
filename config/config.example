@@ -1,0 +1,44 @@
+# ScreenCLI configuration
+# Format: KEY=VALUE (plain, "double" or 'single' quotes; no shell expansion).
+# Edit with your preferred editor, then run: screencli status
+
+# Display control backend: auto (detect session/compositor), hyprland, gnome, kde,
+# x11 (XRandR), sway, or wlr (wlr-randr). Environment override: DS_BACKEND.
+DS_BACKEND=auto
+
+# Monitor connector names (list with: screencli list)
+# TV_OUTPUT may also be "auto" to use the first connected non-laptop output.
+# LAPTOP_OUTPUT may be "auto" (or a missing name) to fall back to the detected internal panel.
+TV_OUTPUT=HDMI-A-1
+LAPTOP_OUTPUT=eDP-1
+
+# Display name used in notifications (brand/name shown to user).
+TV_NAME="Sony TV"
+
+# Mode, position and scale used when enabling each output.
+TV_MODE=preferred
+TV_POSITION=auto
+TV_SCALE=auto
+LAPTOP_MODE=preferred
+LAPTOP_POSITION=auto
+LAPTOP_SCALE=1.5
+
+# Automatic fallback monitor timing:
+# poll every POLL_INTERVAL seconds; after MISS_THRESHOLD consecutive polls with
+# the TV physically absent (~ POLL_INTERVAL * MISS_THRESHOLD seconds), restore
+# the laptop display once per disconnection.
+POLL_INTERVAL=2
+MISS_THRESHOLD=3
+VERIFY_TIMEOUT=4
+
+# Desktop notifications (true/false). Failure to send a notification never
+# interrupts display switching or fallback.
+NOTIFY=true
+
+# Optional Noctalia 5+ custom button integration:
+# NOCTALIA_INTEGRATION: auto (enable if Noctalia CLI or ~/.config/noctalia exists),
+#                       yes (force enable), no (never touch Noctalia).
+NOCTALIA_INTEGRATION=auto
+NOCTALIA_WIDGET=display_mode
+NOCTALIA_BAR=default
+NOCTALIA_POSITION=start

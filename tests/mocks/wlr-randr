@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Mock wlr-randr (--json, text output, and --output apply flags)."""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _mock_common as C  # noqa: E402
+
+
+def emit_json(st):
+    arr = []
+    for m in st["monitors"]:
+        conn = bool(m.get("connected", True))
+        if not conn:
+            continue  # wlr-randr only lists advertised wl_output heads (connected)
+        en = bool(m.get("enabled", True))
+        modes = []
+        for md in C.modes_for(m):
+            is_cur = bool(en and md["width"] == int(m.get("width") or 0) and md["height"] == int(m.get("height") or 0)
+                          and abs(md["refresh"] - float(m.get("refresh") or 60.0)) < 0.5)
+            modes.append({
+                "width": md["width"], "height": md["height"], "refresh": md["refresh"],
+                "preferred": md.get("preferred", False), "current": is_cur,
+            })
+        arr.append({
+            "name": m["name"],
+            "description": m.get("label", m["name"]),
+            "make": "Mock",
+            "model": "Panel",
+            "serial": "",
+            "physical_size": {"width": 597, "height": 336},
+            "enabled": en,
+            "modes": modes,
+            "position": {"x": int(m.get("x", 0)) if en else 0, "y": int(m.get("y", 0)) if en else 0},
+            "transform": "normal",
+            "scale": float(m.get("scale") or 1.0) if en else 1.0,
+            "adaptive_sync": "disabled",
+        })
+    print(json.dumps(arr))
+
+
+def emit_text(st):
+    for m in st["monitors"]:
+        if not m.get("connected", True):
+            continue
+        en = bool(m.get("enabled", True))
+        print('%s "%s"' % (m["name"], m.get("label", m["name"])))
+        print("  Make: Mock")
+        print("  Model: Panel")
+        print("  Serial: ")
+        print("  Physical size: 597x336 mm")
+        print("  Enabled: %s" % ("yes" if en else "no"))
+        print("  Modes:")
+        for md in C.modes_for(m):
+            flags = []
+            if md.get("preferred"):
+                flags.append("preferred")
+            if en and md["width"] == int(m.get("width") or 0) and md["height"] == int(m.get("height") or 0) and abs(md["refresh"] - float(m.get("refresh") or 60.0)) < 0.5:
+                flags.append("current")
+            line = "    %dx%d px, %f Hz" % (md["width"], md["height"], md["refresh"])
+            if flags:
+                line += ", " + ", ".join(flags) + ")"
+            print(line)
+        if en:
+            print("  Position: %d,%d" % (int(m.get("x", 0)), int(m.get("y", 0))))
+            print("  Transform: normal")
+            print("  Scale: %f" % float(m.get("scale") or 1.0))
+            print("  Adaptive Sync: disabled")
+
+
+def main():
+    C.log_call("wlr-randr", sys.argv[1:])
+    args = sys.argv[1:]
+    if C.is_down("wlr") or C.is_down("wlroots"):
+        sys.stderr.write("wlr-randr: failed to connect to Wayland display\n")
+        return 1
+    if args == ["--json"] or args == ["--json", "-t"]:
+        if os.path.exists(os.path.join(os.environ["MOCK_STATE"], "wlr_no_json")):
+            sys.stderr.write("wlr-randr: unrecognized option '--json'\n")
+            return 1
+        emit_json(C.load_state())
+        return 0
+    if not args:
+        emit_text(C.load_state())
+        return 0
+
+    st = C.load_state()
+    if st.get("apply_fail"):
+        sys.stderr.write("wlr-randr: apply failed\n")
+        return 1
+    i = 0
+    while i < len(args):
+        if args[i] != "--output" or i + 1 >= len(args):
+            i += 1
+            continue
+        name = args[i + 1]
+        m = C.find_mon(st, name)
+        if m is None:
+            sys.stderr.write("wlr-randr: unknown output '%s'\n" % name)
+            return 1
+        i += 2
+        off = False
+        on = False
+        while i < len(args) and args[i] != "--output":
+            a = args[i]
+            if a == "--off":
+                off = True
+                i += 1
+            elif a == "--on":
+                on = True
+                i += 1
+            elif a in ("--mode", "--pos", "--scale", "--transform") and i + 1 < len(args):
+                val = args[i + 1]
+                if a == "--mode":
+                    on = True
+                    w, h = val.split("x")[:2]
+                    m["width"], m["height"] = int(w), int(h)
+                    m["refresh"] = float(m.get("preferred_refresh") or m.get("refresh") or 60.0)
+                elif a == "--pos":
+                    on = True
+                    x, y = val.split(",")
+                    m["x"], m["y"] = int(x), int(y)
+                elif a == "--scale":
+                    m["scale"] = float(val)
+                i += 2
+            else:
+                i += 1
+        if off and not on:
+            m["enabled"] = False
+        elif on or off:
+            if off:
+                m["enabled"] = False
+            else:
+                C.apply_enable_to_mon(st, m)
+
+    for name in st.get("disconnect_during_apply", []):
+        dm = C.find_mon(st, name)
+        if dm is not None:
+            dm["connected"] = False
+            dm["enabled"] = False
+
+    C.save_state(st)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Mock kscreen-doctor (-j and output.NAME.* operations)."""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _mock_common as C  # noqa: E402
+
+
+def emit_json(st):
+    outs = []
+    for idx, m in enumerate(st["monitors"]):
+        conn = bool(m.get("connected", True))
+        en = bool(m.get("enabled", True)) and conn
+        modes = []
+        for md in C.modes_for(m):
+            modes.append({
+                "id": md["id"],
+                "size": {"width": md["width"], "height": md["height"]},
+                "refreshRate": md["refresh"],
+            })
+        w = m.get("width") if en else (m.get("preferred_width") or m.get("width") or 1920)
+        h = m.get("height") if en else (m.get("preferred_height") or m.get("height") or 1080)
+        outs.append({
+            "id": str(idx + 1),
+            "name": m["name"],
+            "type": 7 if (m.get("internal") or m["name"].startswith("eDP")) else 1,
+            "connected": conn,
+            "enabled": en,
+            "pos": {"x": int(m.get("x", 0)) if en else 0, "y": int(m.get("y", 0)) if en else 0},
+            "size": {"width": int(w or 0), "height": int(h or 0)},
+            "scale": float(m.get("scale") or 1.0) if en else 1.0,
+            "currentModeId": C.current_mode_id(m),
+            "modes": modes,
+            "preferredModes": [C.preferred_mode_id(m)],
+            "rotation": 1,
+            "priority": 1 if idx == 0 else 2,
+        })
+    print(json.dumps({"outputs": outs, "screen": {"maxSize": {"width": 16384, "height": 16384}, "currentSize": {"width": 3840, "height": 2160}}, "tabletModeAvailable": False}))
+
+
+def main():
+    C.log_call("kscreen-doctor", sys.argv[1:])
+    args = sys.argv[1:]
+    if "-j" in args or "--json" in args or "-o" in args or "--outputs" in args:
+        if C.is_down("kde"):
+            sys.stderr.write("kscreen-doctor: could not connect to KScreen backend\n")
+            return 1
+        emit_json(C.load_state())
+        return 0
+
+    if C.is_down("kde") or C.is_down("kscreen"):
+        sys.stderr.write("kscreen-doctor: backend unavailable\n")
+        return 1
+
+    st = C.load_state()
+    if st.get("apply_fail"):
+        print("applying config failed")
+        return 1
+
+    ops = []
+    for raw in args:
+        if raw.startswith("-"):
+            continue
+        parts = raw.split(".")
+        if len(parts) < 3 or parts[0] != "output":
+            sys.stderr.write("Invalid argument: %s\n" % raw)
+            return 2
+        name, sub = parts[1], parts[2]
+        m = C.find_mon(st, name)
+        if m is None:
+            sys.stderr.write("Output with name or uuid %s not found.\n" % name)
+            return 5
+        if sub == "enable":
+            C.apply_enable_to_mon(st, m)
+        elif sub == "disable":
+            m["enabled"] = False
+        elif sub == "mode":
+            q = ".".join(parts[3:])
+            modes = C.modes_for(m)
+            chosen = None
+            for md in modes:
+                label = "%dx%d@%d" % (md["width"], md["height"], round(md["refresh"]))
+                if md["id"] == q or label == q or q.startswith("%dx%d@" % (md["width"], md["height"])):
+                    if q.startswith("%dx%d@" % (md["width"], md["height"])) and abs(md["refresh"] - float(q.split("@")[1])) > 1.0:
+                        continue
+                    chosen = md
+                    if md["id"] == q or label == q:
+                        break
+            if chosen is None:
+                sys.stderr.write("Output mode %s not found.\n" % q)
+                return 9
+            m["width"], m["height"], m["refresh"] = chosen["width"], chosen["height"], chosen["refresh"]
+        elif sub == "position":
+            xy = ".".join(parts[3:]).split(",")
+            m["x"], m["y"] = int(xy[0]), int(xy[1])
+        elif sub == "scale":
+            m["scale"] = float(".".join(parts[3:]))
+        elif sub == "dpms":
+            pass
+        else:
+            sys.stderr.write("Unknown output command: %s\n" % sub)
+            return 3
+        ops.append(raw)
+
+    C.save_state(st)
+    for raw in ops:
+        if ".disable" in raw:
+            print("Disabling output " + raw.split(".")[1])
+        elif ".enable" in raw:
+            print("Enabling output " + raw.split(".")[1])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

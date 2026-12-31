@@ -1,0 +1,11 @@
+[Unit]
+Description=Display Switch - restore laptop display when TV disconnects
+
+[Service]
+Type=simple
+ExecStart=@DISPLAY_SWITCH_BIN@ daemon
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

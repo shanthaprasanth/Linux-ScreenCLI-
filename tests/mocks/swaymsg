@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Mock swaymsg (-t get_outputs and -t command ...)."""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _mock_common as C  # noqa: E402
+
+
+def emit_outputs(st):
+    outs = []
+    for m in st["monitors"]:
+        if not m.get("connected", True):
+            # Sway only reports connected outputs
+            continue
+        en = bool(m.get("enabled", True))
+        w = int(m.get("width") or 1920) if en else 0
+        h = int(m.get("height") or 1080) if en else 0
+        r = float(m.get("refresh") or 60.0)
+        modes = [{"width": md["width"], "height": md["height"], "refresh": int(round(md["refresh"] * 1000))}
+                 for md in C.modes_for(m)]
+        o = {
+            "id": 1 + st["monitors"].index(m),
+            "name": m["name"],
+            "description": m.get("label", m["name"]),
+            "make": "Mock",
+            "model": "Monitor",
+            "serial": "0",
+            "non_desktop": False,
+            "active": en,
+            "primary": bool(m.get("primary", False)),
+            "scale": float(m.get("scale") or 1.0) if en else 1.0,
+            "rect": {"x": int(m.get("x", 0)) if en else 0, "y": int(m.get("y", 0)) if en else 0, "width": w, "height": h},
+            "modes": modes,
+        }
+        if en:
+            o["current_mode"] = {"width": w, "height": h, "refresh": int(round(r * 1000))}
+        outs.append(o)
+    print(json.dumps(outs))
+
+
+def apply_command(cmd_str, st):
+    results = []
+    any_fail = False
+    # Split top-level commands by comma (mode/pos have no commas)
+    for part in cmd_str.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        toks = part.split()
+        if toks[0] != "output" or len(toks) < 3:
+            results.append({"success": False, "parse_error": True, "error": "Expected 'output <name> ...'"})
+            any_fail = True
+            continue
+        name = toks[1]
+        m = C.find_mon(st, name)
+        if m is None:
+            results.append({"success": False, "parse_error": False, "error": "Output not found"})
+            any_fail = True
+            continue
+        i = 2
+        while i < len(toks):
+            sub = toks[i]
+            if sub == "enable":
+                ok = C.apply_enable_to_mon(st, m)
+                results.append({"success": bool(ok)})
+                if not ok:
+                    any_fail = True
+                i += 1
+            elif sub == "disable":
+                m["enabled"] = False
+                results.append({"success": True})
+                i += 1
+            elif sub == "mode" and i + 1 < len(toks):
+                spec = toks[i + 1]
+                wh = spec.split("@")[0]
+                w, h = wh.lower().split("x")[:2]
+                m["width"], m["height"] = int(w), int(h)
+                if "@" in spec:
+                    r = spec.split("@")[1].replace("Hz", "").replace("hz", "")
+                    m["refresh"] = float(r)
+                i += 2
+            elif sub == "pos" and i + 2 < len(toks):
+                m["x"], m["y"] = int(toks[i + 1]), int(toks[i + 2])
+                i += 3
+            elif sub == "scale" and i + 1 < len(toks):
+                m["scale"] = float(toks[i + 1])
+                i += 2
+            else:
+                results.append({"success": False, "error": "Unknown subcommand %s" % sub})
+                any_fail = True
+                i += 1
+
+    for name in st.get("disconnect_during_apply", []):
+        dm = C.find_mon(st, name)
+        if dm is not None:
+            dm["connected"] = False
+            dm["enabled"] = False
+
+    C.save_state(st)
+    print(json.dumps(results if results else [{"success": True}]))
+    return 1 if (any_fail and os.path.exists(os.path.join(os.environ["MOCK_STATE"], "sway_rc_nonzero"))) else 0
+
+
+def main():
+    C.log_call("swaymsg", sys.argv[1:])
+    args = sys.argv[1:]
+    if C.is_down("sway"):
+        sys.stderr.write("swaymsg: Unable to connect to sway socket\n")
+        return 1
+    if args[:2] == ["-t", "get_outputs"] or args == ["-t", "get_outputs"]:
+        emit_outputs(C.load_state())
+        return 0
+    cmd = None
+    if args[:2] == ["-t", "command"]:
+        cmd = " ".join(args[2:])
+    elif args and args[0] == "-t" and len(args) >= 3 and args[1] == "command":
+        cmd = " ".join(args[2:])
+    elif args and not args[0].startswith("-"):
+        cmd = " ".join(args)
+    if cmd is None:
+        return 0
+    if os.path.exists(os.path.join(os.environ["MOCK_STATE"], "sway_silent_fail")):
+        # Return success:true in IPC even though output state is unchanged (simulate ignored command)
+        C.log_call("swaymsg_ignored", [cmd])
+        print(json.dumps([{"success": True}]))
+        return 0
+    st = C.load_state()
+    if st.get("apply_fail"):
+        print(json.dumps([{"success": False, "error": "IPC failure"}]))
+        return 1
+    return apply_command(cmd, st)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Mock sudo: NEVER allow privilege escalation in tests; record and fail loudly.
+printf '%s\n' "$*" >> "${MOCK_STATE:-/tmp}/sudo_called.log"
+exit 97

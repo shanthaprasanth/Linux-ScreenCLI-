@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Mock gdbus supporting NameHasOwner and Mutter GetCurrentState / ApplyMonitorsConfig."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _mock_common as C  # noqa: E402
+from mutter_wire import build_state, apply_lmons, to_gvariant  # noqa: E402
+
+
+def main():
+    C.log_call("gdbus", sys.argv[1:])
+    args = sys.argv[1:]
+    joined = " ".join(args)
+    if "NameHasOwner" in joined:
+        owner = not os.path.exists(os.path.join(os.environ["MOCK_STATE"], "gnome_no_owner"))
+        print("(true,)" if owner else "(false,)")
+        return 0
+
+    if C.is_down("gnome") or C.is_down("mutter"):
+        sys.stderr.write("Error: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.gnome.Mutter.DisplayConfig was not provided by any .service files\n")
+        return 1
+
+    if any("GetCurrentState" in a for a in args):
+        st = C.load_state()
+        serial, mons, lmons, props = build_state(st)
+        # gdbus text output wraps outer return tuple in parentheses
+        txt = "(%s, %s, %s, %s)" % (serial, to_gvariant(mons), to_gvariant(lmons), "@a{sv} {}")
+        print(txt)
+        return 0
+
+    if any("ApplyMonitorsConfig" in a for a in args):
+        idx = next(i for i, a in enumerate(args) if "ApplyMonitorsConfig" in a)
+        rest = args[idx + 1:]
+        if len(rest) < 4:
+            sys.stderr.write("gdbus: insufficient arguments for ApplyMonitorsConfig\n")
+            return 2
+        try:
+            serial = int(rest[0].split()[1])
+            _method = int(rest[1].split()[1])
+            lmons = C.parse_gvariant(rest[2])
+            # rest[3] is '{}'
+        except Exception as exc:
+            sys.stderr.write("gdbus arg parse error: %s\n" % exc)
+            return 1
+        st = C.load_state()
+        expected_serial = int(st.get("_mutter_serial", 100))
+        if serial != expected_serial and not st.get("ignore_serial_mismatch"):
+            # Real Mutter rejects stale serial with InvalidArgs
+            if st.get("strict_serial"):
+                sys.stderr.write("Error: GDBus.Error:org.gnome.Mutter.DisplayConfig.InvalidArgs: Serial does not match\n")
+                return 1
+        ok = apply_lmons(st, lmons)
+        if ok:
+            st["_mutter_serial"] = expected_serial + 1
+            C.save_state(st)
+            print("()")
+            return 0
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

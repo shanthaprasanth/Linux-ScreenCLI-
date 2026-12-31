@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# ScreenCLI — modular source entry point.
+# Sources lib/*.sh relative to this script. For standalone installs use build.sh
+# (or `./screencli install`) which produces a single self-contained file.
+
+DS_MAIN_SCRIPT="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+DS_LIB_DIR="$(cd -- "$(dirname -- "$DS_MAIN_SCRIPT")/../lib" >/dev/null 2>&1 && pwd)"
+
+if [[ -z "$DS_LIB_DIR" || ! -f "$DS_LIB_DIR/core.sh" ]]; then
+    printf 'error: cannot locate lib/ directory next to bin/screencli\n' >&2
+    exit 1
+fi
+
+set -o pipefail
+
+for _ds_lib in core hyprland session distro backends backend modes multi daemon service noctalia completions install status cli; do
+    # shellcheck source=/dev/null
+    source "$DS_LIB_DIR/$_ds_lib.sh" || exit 1
+done
+unset _ds_lib DS_LIB_DIR
+
+ds_main "$@"
+exit $?

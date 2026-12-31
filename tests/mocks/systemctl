@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Mock `systemctl --user` maintaining enabled/active sets and real .wants symlinks."""
+import os
+import sys
+
+STATE_DIR = os.path.join(os.environ["MOCK_STATE"], "systemd")
+os.makedirs(STATE_DIR, exist_ok=True)
+ACTIVE = os.path.join(STATE_DIR, "active")
+ENABLED = os.path.join(STATE_DIR, "enabled")
+WANTS = os.path.join(os.environ["XDG_CONFIG_HOME"], "systemd", "user", "default.target.wants")
+UNIT_DIR = os.path.join(os.environ["XDG_CONFIG_HOME"], "systemd", "user")
+
+
+def read_set(path):
+    if not os.path.exists(path):
+        return []
+    return [l.strip() for l in open(path, encoding="utf-8") if l.strip()]
+
+
+def write_set(path, items):
+    with open(path, "w", encoding="utf-8") as f:
+        for i in sorted(set(items)):
+            f.write(i + "\n")
+
+
+def norm_unit(u):
+    return u if "." in u else u + ".service"
+
+
+def log(args):
+    with open(os.path.join(os.environ["MOCK_STATE"], "systemctl.log"), "a", encoding="utf-8") as f:
+        f.write(" ".join(args) + "\n")
+
+
+def main():
+    raw = sys.argv[1:]
+    args = [a for a in raw if a not in ("--user", "--no-pager")]
+    log(raw)
+
+    if os.path.exists(os.path.join(STATE_DIR, "unavailable")):
+        sys.stderr.write("Failed to connect to bus: No medium found\n")
+        return 1
+
+    if not args:
+        return 0
+
+    cmd = args[0]
+    rest = args[1:]
+    quiet = "--quiet" in rest or "-q" in rest
+    rest = [r for r in rest if r not in ("--quiet", "-q", "--now")]
+
+    active = read_set(ACTIVE)
+    enabled = read_set(ENABLED)
+
+    if cmd == "show-environment":
+        print("PATH=/usr/local/bin:/usr/bin")
+        print("HOME=" + os.environ["HOME"])
+        return 0
+
+    if cmd in ("daemon-reload", "reset-failed"):
+        if cmd == "daemon-reload" and os.path.exists(os.path.join(STATE_DIR, "fail_daemon_reload")):
+            sys.stderr.write("Failed to reload daemon.\n")
+            return 1
+        return 0
+
+    if cmd == "enable":
+        now = "--now" in rest or "--now" in args
+        fail_start = []
+        fs_path = os.path.join(STATE_DIR, "fail_start")
+        if os.path.exists(fs_path):
+            fail_start = [norm_unit(x.strip()) for x in open(fs_path) if x.strip()]
+        for u in rest:
+            if u == "--now":
+                continue
+            u = norm_unit(u)
+            if u not in enabled:
+                enabled.append(u)
+            os.makedirs(WANTS, exist_ok=True)
+            link = os.path.join(WANTS, u)
+            if not os.path.exists(link):
+                os.symlink("../" + u, link)
+            if now:
+                if u in fail_start:
+                    write_set(ENABLED, enabled)
+                    write_set(ACTIVE, active)
+                    sys.stderr.write("Job for %s failed.\n" % u)
+                    return 1
+                if u not in active:
+                    active.append(u)
+        write_set(ENABLED, enabled)
+        write_set(ACTIVE, active)
+        return 0
+
+    if cmd == "disable":
+        fail_disable = []
+        fd_path = os.path.join(STATE_DIR, "fail_disable")
+        if os.path.exists(fd_path):
+            fail_disable = [norm_unit(x.strip()) for x in open(fd_path) if x.strip()]
+        for u in rest:
+            u = norm_unit(u)
+            if u in fail_disable:
+                sys.stderr.write("Failed to disable %s.\n" % u)
+                return 1
+            enabled = [x for x in enabled if x != u]
+            link = os.path.join(WANTS, u)
+            if os.path.lexists(link):
+                os.remove(link)
+        write_set(ENABLED, enabled)
+        return 0
+
+    if cmd in ("start", "restart"):
+        fail_start = []
+        fs_path = os.path.join(STATE_DIR, "fail_start")
+        if os.path.exists(fs_path):
+            fail_start = [norm_unit(x.strip()) for x in open(fs_path) if x.strip()]
+        for u in rest:
+            u = norm_unit(u)
+            if u in fail_start:
+                sys.stderr.write("Job for %s failed.\n" % u)
+                return 1
+            if u not in active:
+                active.append(u)
+        write_set(ACTIVE, active)
+        return 0
+
+    if cmd == "stop":
+        fail_stop = []
+        fst_path = os.path.join(STATE_DIR, "fail_stop")
+        if os.path.exists(fst_path):
+            fail_stop = [norm_unit(x.strip()) for x in open(fst_path) if x.strip()]
+        for u in rest:
+            u = norm_unit(u)
+            if u in fail_stop:
+                sys.stderr.write("Failed to stop %s.\n" % u)
+                return 1
+            active = [x for x in active if x != u]
+        write_set(ACTIVE, active)
+        return 0
+
+    if cmd == "is-active":
+        units = [norm_unit(u) for u in rest if not u.startswith("-")]
+        ok = all(u in active for u in units) and len(units) > 0
+        if not quiet:
+            print("active" if ok else "inactive")
+        return 0 if ok else 3
+
+    if cmd == "is-enabled":
+        units = [norm_unit(u) for u in rest if not u.startswith("-")]
+        ok = len(units) > 0 and all(u in enabled for u in units)
+        print("enabled" if ok else "disabled")
+        return 0 if ok else 1
+
+    if cmd == "cat":
+        for u in rest:
+            p = os.path.join(UNIT_DIR, norm_unit(u))
+            if os.path.exists(p):
+                sys.stdout.write(open(p, encoding="utf-8").read())
+            else:
+                return 1
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
